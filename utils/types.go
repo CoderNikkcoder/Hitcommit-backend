@@ -78,6 +78,36 @@ type OrderDetails struct {
 	} `json:"purchase_units"`
 }
 
+// DataVariables represents the dynamic data fields for the email template.
+type NewBountyDataVariables struct {
+	IssueTitle     string `json:"issue_title"`
+	MaintainerName string `json:"maintainer_name"`
+	BountyAmount   string `json:"bounty_amount"`
+	BountyLink     string `json:"bounty_link"`
+}
+type LoopOnboarding struct {
+	Name string `json:"name"`
+}
+
+type LoopFundingRecieved struct {
+	Name          string `json:"name"`
+	Amount        string `json:"amount"`
+	PaymentMethod string `json:"payment_method"`
+}
+type LoopNewBounty struct {
+	IssueTitle     string `json:"issue_title"`
+	MaintainerName string `json:"maintainer_name"`
+	Amount         string `json:"bounty_amount"`
+	BountyLink     string `json:"bounty_link"`
+}
+
+// LoopsRequest represents the entire payload structure for the transactional API call.
+type LoopsRequest struct {
+	TransactionalID string `json:"transactionalId"`
+	Email           string `json:"email"`
+	DataVariables   any    `json:"dataVariables"`
+}
+
 // type PayPalWebhookEvent struct {
 // 	ID           string          `json:"id"`
 // 	EventVersion string          `json:"event_version"`

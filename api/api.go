@@ -60,26 +60,55 @@ func createOrUpdateUser(githubUser GitHubUser) (UserDBModel, error) {
 	if err != nil {
 		return UserDBModel{}, fmt.Errorf("database query failed: %w", err)
 	}
+	var data utils.LoopsRequest
+	data = utils.LoopsRequest{
+		TransactionalID: "cmhud0n41268yyj0im7rjca1l",
+		Email:           user.GitHubEmail,
+		DataVariables: utils.LoopOnboarding{
+			Name: user.GitHubUsername,
+		},
+	}
+	err = utils.SendTransactionalEmail(data)
+	if err != nil {
+		log.Println("error: Sending Email to ", user.GitHubUsername, err)
+	}
 
 	log.Printf("User successfully upserted. ID: %d, Username: %s, Role: %s", user.ID, user.GitHubUsername, user.Role)
 	return user, nil
 }
-
 func CreateInstallation(githubInstallID int64, orgName string, maintainerID int) (int, error) {
 	var id int
 	query := `
 		INSERT INTO installations (github_installation_id, github_org_name, maintainer_id)
 		VALUES ($1, $2, $3)
-		ON CONFLICT (github_installation_id) DO NOTHING
-		RETURNING id
+		ON CONFLICT (github_org_name)
+		DO UPDATE SET
+			github_installation_id = EXCLUDED.github_installation_id,
+			maintainer_id = EXCLUDED.maintainer_id,
+			installed_at = NOW(),
+			is_active = TRUE
+		RETURNING id;
 	`
+
 	err := db.DB.QueryRow(query, githubInstallID, orgName, maintainerID).Scan(&id)
-	if err == sql.ErrNoRows {
-		// Already exists, fetch it
-		err = db.DB.QueryRow("SELECT id FROM installations WHERE github_installation_id = $1", githubInstallID).Scan(&id)
-	}
 	return id, err
 }
+
+// func CreateInstallation(githubInstallID int64, orgName string, maintainerID int) (int, error) {
+// 	var id int
+// 	query := `
+// 		INSERT INTO installations (github_installation_id, github_org_name, maintainer_id)
+// 		VALUES ($1, $2, $3)
+// 		ON CONFLICT (github_installation_id) DO NOTHING
+// 		RETURNING id
+// 	`
+// 	err := db.DB.QueryRow(query, githubInstallID, orgName, maintainerID).Scan(&id)
+// 	if err == sql.ErrNoRows {
+// 		// Already exists, fetch it
+// 		err = db.DB.QueryRow("SELECT id FROM installations WHERE github_installation_id = $1", githubInstallID).Scan(&id)
+// 	}
+// 	return id, err
+// }
 
 func GetInstallationByGithubID(githubInstallID int64) (int, error) {
 	var id int
@@ -93,7 +122,13 @@ func GetIdFromMaintainerID(maintainerId int) (int, error) {
 }
 func GetInstallationIdByMaintainerId(maintainerId int) (int64, error) {
 	var id int64
+	log.Println("maintainer id is", maintainerId)
 	err := db.DB.QueryRow("SELECT id FROM installations WHERE maintainer_id = $1", maintainerId).Scan(&id)
+	return id, err
+}
+func GetIDFromInstalltionId(installation int) (int64, error) {
+	var id int64
+	err := db.DB.QueryRow("SELECT id FROM installations WHERE github_installation_id = $1", installation).Scan(&id)
 	return id, err
 }
 
@@ -450,6 +485,24 @@ func CreateBounty(req CreateBountyRequest) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to create bounty: %w", err)
 	}
+	var data utils.LoopsRequest
+	useremail, username, err := GetUserEmailAndNameByID(int64(userid))
+	data = utils.LoopsRequest{
+		TransactionalID: "cmht662x04hma0e0ifixnhedu",
+		Email:           useremail,
+		DataVariables: utils.LoopNewBounty{
+			IssueTitle:     issueDetails.IssueTitle,
+			Amount:         strconv.Itoa(int(req.BountyAmount)),
+			MaintainerName: username,
+			BountyLink:     fmt.Sprintf("https://hitcommit.com/bounties/issue/%d", bountyID),
+		},
+	}
+	err = utils.SendTransactionalEmail(data)
+	if err == nil {
+		log.Println("Email Sent to User for New Bounty")
+
+	}
+	log.Println(err, userid, data)
 
 	log.Printf("Bounty created: ID=%d, Amount=%.2f, Issue=%s#%d, Description=%s",
 		bountyID, req.BountyAmount, issueDetails.Repo, issueDetails.IssueNumber, req.Description)
@@ -521,7 +574,6 @@ func GetBountyByID(bountyID int) (BountyDetailResponse, error) {
 		paid := paidAt.Time.Format("2006-01-02T15:04:05Z")
 		bounty.PaidAt = &paid
 	}
-
 	return bounty, nil
 }
 
@@ -1107,10 +1159,13 @@ func HandleEscrowFunding(
 	}()
 
 	// --- STEP 1: parse memo ---
+	var userID int64
 	var maintainerUserID int
 	if strings.HasPrefix(memo, "F-") {
 		githubIDStr := strings.TrimPrefix(memo, "F-")
 		githubID, parseErr := strconv.ParseInt(githubIDStr, 10, 64)
+		userID = githubID
+
 		if parseErr != nil {
 			log.Println("⚠️ Invalid memo format:", memo)
 		} else {
@@ -1134,7 +1189,7 @@ func HandleEscrowFunding(
 			FROM wallets w
 			JOIN installations i ON i.id = w.installation_id
 			WHERE i.maintainer_id = $1
-		`, maintainerUserID).Scan(&walletID)
+		`, userID).Scan(&walletID)
 
 		if err == sql.ErrNoRows {
 			// create wallet if missing
@@ -1154,7 +1209,7 @@ func HandleEscrowFunding(
 					$2, $2, 0, 0, 0, 0
 				)
 				RETURNING id
-			`, maintainerUserID, amount).Scan(&walletID)
+			`, userID, amount).Scan(&walletID)
 			if err != nil {
 				return fmt.Errorf("failed to create wallet: %w", err)
 			}
@@ -1221,6 +1276,22 @@ func HandleEscrowFunding(
 	if err != nil {
 		return fmt.Errorf("failed to commit db transaction: %w", err)
 	}
+	var data utils.LoopsRequest
+	useremail, username, err := GetUserEmailAndNameByID(int64(maintainerUserID))
+	if err != nil {
+		log.Printf("error from email and username %s", err)
+	}
+	data = utils.LoopsRequest{
+		TransactionalID: "cmhucvq8o3bjlzq0i7igb79b4",
+		Email:           useremail,
+		DataVariables: utils.LoopFundingRecieved{
+			Name:          username,
+			Amount:        amount,
+			PaymentMethod: "stellar",
+		},
+	}
+	err = utils.SendTransactionalEmail(data)
+	log.Printf("Email Sent \n")
 
 	log.Printf("✅ Inserted funding txn #%d → wallet_id=%d, amount=%s\n",
 		txnID, walletID, amount)
@@ -1395,4 +1466,76 @@ func HandlePayPalFunding(
 	log.Printf("✅ PayPal funding recorded: txn_id=%d, paypal_txn_id=%d, user_id=%d, amount=%s %s\n",
 		txnID, paypalTxnID, mainUser, amount, currency)
 	return nil
+}
+
+func GetWalletByInstallation(installationID int64) (*Wallet, error) {
+	var w Wallet
+	id, err := GetIDFromInstalltionId(int(installationID))
+	log.Println("id from installation id is", id)
+
+	err = db.DB.QueryRow(`
+        SELECT id, stellar_balance, paypal_balance
+        FROM wallets
+        WHERE installation_id = $1
+        LIMIT 1
+    `, id).Scan(
+		&w.ID,
+		&w.StellarBalance,
+		&w.PaypalBalance,
+	)
+
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	log.Println("The wallet has ", w)
+	return &w, err
+}
+
+func WalletHasBalance(w *Wallet) bool {
+	return w.StellarBalance > 0 || w.PaypalBalance > 0
+}
+func GetUserByGithubLogin(login int64) (*int, error) {
+	var u int
+	err := db.DB.QueryRow(`
+        SELECT id FROM users WHERE github_id = $1 LIMIT 1
+    `, login).Scan(&u)
+
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return &u, err
+}
+
+func CreateContribution(c *Contribution) (int, error) {
+	var id int
+	err := db.DB.QueryRow(`
+        INSERT INTO contributions (
+            contributor_id,
+            contribution_type,
+            description,
+            reference_url,
+            amount,
+            status
+        ) VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+    `,
+		c.ContributorID,
+		c.ContributionType,
+		c.Description,
+		c.ReferenceURL,
+		c.Amount,
+		c.Status,
+	).Scan(&id)
+
+	return id, err
+}
+
+func CloseBounty(bountyID int) error {
+	query := `
+        UPDATE bounties
+        SET status = 'closed'
+        WHERE id = $1
+    `
+	_, err := db.DB.Exec(query, bountyID)
+	return err
 }

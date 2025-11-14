@@ -273,3 +273,65 @@ type Transaction struct {
 	CreatedAt     time.Time      `json:"created_at"`
 	Notes         sql.NullString `json:"notes"`
 }
+
+// Response structs matching your frontend data structures
+type BountyPaymentData struct {
+	Month  string  `json:"month"`
+	Amount float64 `json:"amount"`
+}
+
+type Wallet struct {
+	ID             int
+	StellarBalance float64
+	PaypalBalance  float64
+}
+
+type IssueStatusData struct {
+	Month  string `json:"month"`
+	Open   int    `json:"open"`
+	Closed int    `json:"closed"`
+}
+
+type LanguageDistribution struct {
+	Name  string  `json:"name"`
+	Value float64 `json:"value"`
+	Color string  `json:"color"`
+}
+
+type RecentBounty struct {
+	ID          int     `json:"id"`
+	Issue       string  `json:"issue"`
+	Contributor string  `json:"contributor"`
+	Amount      float64 `json:"amount"`
+	Status      string  `json:"status"`
+	Date        string  `json:"date"`
+}
+
+type DashboardResponse struct {
+	BountyPaymentData    []BountyPaymentData    `json:"bountyPaymentData"`
+	IssueStatusData      []IssueStatusData      `json:"issueStatusData"`
+	LanguageDistribution []LanguageDistribution `json:"languageDistribution"`
+	RecentBounties       []RecentBounty         `json:"recentBounties"`
+	Balance              UserBalances           `json:"balance"`
+}
+
+type Contribution struct {
+	ID               int        `db:"id"`
+	ContributorID    int        `db:"contributor_id"`
+	ContributionType string     `db:"contribution_type"`
+	Description      string     `db:"description"`
+	ReferenceURL     *string    `db:"reference_url"`
+	Amount           float64    `db:"amount"`
+	Status           string     `db:"status"`
+	ApprovedBy       *int       `db:"approved_by"`
+	PaidAt           *time.Time `db:"paid_at"`
+	CreatedAt        time.Time  `db:"created_at"`
+}
+type UserBalances struct {
+	PayPal float64        `json:"paypal"`
+	Crypto CryptoBalances `json:"crypto"`
+}
+
+type CryptoBalances struct {
+	Stellar float64 `json:"stellar"`
+}

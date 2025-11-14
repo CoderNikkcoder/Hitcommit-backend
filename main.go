@@ -367,6 +367,9 @@ func handleMergedPR(event *github.PullRequestEvent, privateKey *rsa.PrivateKey, 
 	ctx := context.Background()
 	repo := event.GetRepo()
 	pr := event.GetPullRequest()
+	prAuthorLogin := pr.GetUser().GetLogin()
+	prAuthorID := pr.GetUser().GetID()
+	log.Println(pr.GetUser().ID, pr.GetUser().GetEmail(), pr.GetUser().GetID())
 
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 		"iat": time.Now().Add(-time.Minute).Unix(),
@@ -387,7 +390,7 @@ func handleMergedPR(event *github.PullRequestEvent, privateKey *rsa.PrivateKey, 
 	tc := oauth2.NewClient(ctx, ts)
 	gh := github.NewClient(tc)
 
-	repoName := repo.GetFullName()
+	repoName := repo.GetName()
 	prBody := pr.GetBody()
 	prTitle := pr.GetTitle()
 	issueNumbers := utils.ExtractIssueNumbers(prTitle + " " + prBody)
@@ -396,8 +399,9 @@ func handleMergedPR(event *github.PullRequestEvent, privateKey *rsa.PrivateKey, 
 
 	var maintainer = event.GetSender().GetLogin()
 	for _, issueNum := range issueNumbers {
+		log.Println(installationID, repoName, issueNum)
 		bounty, err := db.CheckBountyForIssue(installationID, repoName, issueNum)
-		fmt.Println("bounty is this much")
+		fmt.Println("bounty is this much", bounty)
 		if err != nil {
 			log.Printf("Error checking bounty for issue #%d: %v", issueNum, err)
 			continue
@@ -406,10 +410,54 @@ func handleMergedPR(event *github.PullRequestEvent, privateKey *rsa.PrivateKey, 
 		if bounty != nil {
 			foundBounty = bounty
 			log.Printf("Bounty amount is %0.2f", foundBounty.BountyAmount)
+			// Close bounty immediately on merge
+			if err := api.CloseBounty(foundBounty.ID); err != nil {
+				log.Printf("Error closing bounty %d: %v", foundBounty.ID, err)
+				return
+			}
+			log.Println("Bounty Closed", foundBounty.ID)
+			if foundBounty.BountyAmount > 50 {
+				log.Printf("Bounty amount %.2f > $50 threshold. Skipping payout.", foundBounty.BountyAmount)
+				return
+			}
+
+			wallet, err := api.GetWalletByInstallation(installationID)
+			if err != nil {
+				log.Printf("Error fetching wallet: %v", err)
+				return
+			}
+			if wallet == nil || !api.WalletHasBalance(wallet) {
+				log.Printf("Installation %d has no balance in Stellar or PayPal. Skipping bounty.", installationID)
+				return
+			}
+			rewardUser, err := api.GetUserByGithubLogin(prAuthorID)
+			if err != nil {
+				log.Printf("Error finding PR author user: %v", err)
+				return
+			}
+			if rewardUser == nil {
+				log.Printf("PR author %s not registered on platform. Cannot reward.", prAuthorLogin)
+				return
+			}
+			log.Println("User was rewarded", rewardUser)
+
+			contributionID, err := api.CreateContribution(&api.Contribution{
+				ContributorID:    int(pr.GetID()), // the PR author (platform user)
+				ContributionType: "bounty-reward",
+				Description:      fmt.Sprintf("Merged PR #%d in %s", pr.GetNumber(), repoName),
+				ReferenceURL:     pr.IssueURL,
+				Amount:           foundBounty.BountyAmount,
+				Status:           "pending", // not paid yet
+			})
+			log.Printf("Contribution %d recorded for user %d (pending payout)", contributionID, pr.GetID())
 
 			//
 			break
 		}
+	}
+	if err != nil {
+		log.Printf("Error creating contribution: %v", err)
+		return
 	}
 
 	// --- Get all comments for the PR ---
@@ -435,17 +483,6 @@ func handleMergedPR(event *github.PullRequestEvent, privateKey *rsa.PrivateKey, 
 		log.Printf("No /pr-quality rating found for merged PR #%d", pr.GetNumber())
 		return
 	}
-	url := "http://10.43.1.237:8000/invoke?to=GAYCS3QNKIN5MQ42YY24ZFYQFWLMFFWCCCK5RLIJLHCWK5WPLLX5C2IP&amount=5000000000"
-
-	resp, err := http.Get(url)
-	if err != nil {
-		fmt.Println("Error:", err)
-		return
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
-	fmt.Println(string(body))
 
 	scoreMap := map[string]int{
 		"excellent":  5,
@@ -468,6 +505,7 @@ func handlePullRequestOpened(event *github.PullRequestEvent, privateKey *rsa.Pri
 	ctx := context.Background()
 	repo := event.GetRepo()
 	pr := event.GetPullRequest()
+	log.Println("Got PUll request")
 	// Create JWT for GitHub App authentication
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 		"iat": time.Now().Add(-time.Minute).Unix(), // issued 1 min ago
@@ -523,27 +561,28 @@ func handlePullRequestOpened(event *github.PullRequestEvent, privateKey *rsa.Pri
 	if bountyMessage != "" {
 		message += bountyMessage
 	}
+	log.Println("PR REGISTERED")
 
-	checkRun, _, err := gh.Checks.CreateCheckRun(ctx, repo.GetOwner().GetLogin(), repo.GetName(), github.CreateCheckRunOptions{
-		Name:    "PR Quality Review",
-		HeadSHA: pr.GetHead().GetSHA(),
-		Status:  github.String("in_progress"),
-		Output: &github.CheckRunOutput{
-			Title:   github.String("Rate this PR's Quality"),
-			Summary: github.String("Click a button below to record your rating."),
-		},
-		Actions: []*github.CheckRunAction{
-			{Label: "⭐ Excellent", Identifier: "rate_excellent", Description: "Excellent PR"},
-			{Label: "👍 Good", Identifier: "rate_good", Description: "Good PR"},
-			{Label: "🙂 Nice", Identifier: "rate_nice", Description: "Average PR"},
-		},
-	})
+	// checkRun, _, err := gh.Checks.CreateCheckRun(ctx, repo.GetOwner().GetLogin(), repo.GetName(), github.CreateCheckRunOptions{
+	// 	Name:    "PR Quality Review",
+	// 	HeadSHA: pr.GetHead().GetSHA(),
+	// 	Status:  github.String("in_progress"),
+	// 	Output: &github.CheckRunOutput{
+	// 		Title:   github.String("Rate this PR's Quality"),
+	// 		Summary: github.String("Click a button below to record your rating."),
+	// 	},
+	// 	Actions: []*github.CheckRunAction{
+	// 		{Label: "⭐ Excellent", Identifier: "rate_excellent", Description: "Excellent PR"},
+	// 		{Label: "👍 Good", Identifier: "rate_good", Description: "Good PR"},
+	// 		{Label: "🙂 Nice", Identifier: "rate_nice", Description: "Average PR"},
+	// 	},
+	// })
 
-	if err != nil {
-		log.Printf("Error creating Check Run: %v", err)
-	} else {
-		log.Printf("Created PR Quality Review check: %s", checkRun.GetHTMLURL())
-	}
+	// if err != nil {
+	// 	log.Printf("Error creating Check Run: %v", err)
+	// } else {
+	// 	log.Printf("Created PR Quality Review check: %s", checkRun.GetHTMLURL())
+	// }
 
 	// message := "Thanks for opening a new PR! Please follow our contributing guidelines to make your PR easier to review."
 	comment := &github.IssueComment{Body: &message}

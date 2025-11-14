@@ -227,6 +227,8 @@ func HandleGetAllBounties(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	seconds := time.Second * 5
+	time.Sleep(seconds)
 	bounties, err := GetAllBounties("", "", "")
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, err.Error())
@@ -744,7 +746,7 @@ func HandleGetTransactionsByUser(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Database query failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	fmt.Println("These are the transactions", txns)
+	// fmt.Println("These are the transactions", txns)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -885,6 +887,7 @@ func SetupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/validate-issue", ValidateIssueHandler)
 	mux.HandleFunc("/api/create/installations", hctx.CreateInstallationHandler)
 	mux.HandleFunc("/api/horizon/account/", HorizonAccountProxyHandler)
+	mux.HandleFunc("/api/dashboard", GetDashboardData)
 
 	mux.HandleFunc("/api/bounties/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/complete") {

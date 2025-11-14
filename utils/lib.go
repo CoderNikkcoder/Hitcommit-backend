@@ -28,11 +28,13 @@ const (
 	// GitHubClientSecret = "YOUR_GITHUB_CLIENT_SECRET"
 	// GitHubTokenURL     = "https://github.com/login/oauth/access_token"
 	GitHubUserAPI = "https://api.github.com/user"
+	apiURL        = "https://app.loops.so/api/v1/transactional"
 )
 
 var (
 	AppId         = ""
 	WebhookSecret = ""
+	LOOPS_API_KEY = ""
 )
 var PrivateKey *rsa.PrivateKey
 var PrivateKeyBytes []byte
@@ -43,6 +45,7 @@ func SetEnvs() {
 	WebhookSecret = os.Getenv("WEBHOOK_SECRET")
 	privateKeyPath := os.Getenv("PRIVATE_KEY_PATH")
 	GithubSecretKey = []byte(os.Getenv("GITHUB_CLIENT_SECRET"))
+	LOOPS_API_KEY = os.Getenv("LOOPS_API_KEY")
 
 	privateKeyBytes, err := os.ReadFile(privateKeyPath)
 	if err != nil {
@@ -666,4 +669,44 @@ func HandleOrder(order *OrderDetails, captureID string, payeeEmail string, rawBo
 	// } else {
 	// 	log.Println("✅ Recorded successfully")
 	// }
+}
+
+func SendTransactionalEmail(data LoopsRequest) error {
+	// Marshal the struct into a JSON byte array
+	jsonBody, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("could not marshal JSON: %w", err)
+	}
+
+	// Create a new HTTP request
+	req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(jsonBody))
+	if err != nil {
+		return fmt.Errorf("could not create request: %w", err)
+	}
+
+	// Set required headers, including the Authorization Bearer token
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+LOOPS_API_KEY)
+	fmt.Println("request is ", req)
+
+	// Execute the request
+	client := &http.Client{}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("HTTP request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// Read the response body for logging/debugging
+	body, _ := io.ReadAll(resp.Body)
+
+	// Check for a successful response status code (Loops returns 200 on success)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("API request failed with status code %d. Response body: %s", resp.StatusCode, body)
+	}
+
+	// Log the success response body for verification
+	log.Printf("API Response Body (Status: 200 OK): %s\n", body)
+
+	return nil
 }
