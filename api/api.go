@@ -691,7 +691,7 @@ func GetAllBounties(status, difficulty, repoName string) ([]BountyAllListRespons
 			contributors,
 			created_at
 		FROM bounties
-		WHERE 1=1`
+		WHERE status='open'`
 
 	args := []interface{}{}
 	argIndex := 1

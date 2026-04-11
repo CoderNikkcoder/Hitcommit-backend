@@ -27,10 +27,10 @@ const targetPublicKey = "GAYCS3QNKIN5MQ42YY24ZFYQFWLMFFWCCCK5RLIJLHCWK5WPLLX5C2I
 var EscrowPublicKey string
 
 // The Horizon Client for the Stellar Testnet
-var client = horizonclient.DefaultTestNetClient
+var client = horizonclient.DefaultPublicNetClient
 
 // The Network Passphrase
-var netPassphrase = network.TestNetworkPassphrase
+var netPassphrase = network.PublicNetworkPassphrase
 
 // watchForDeposit streams payments sent to the escrow account.
 func WatchForDeposit(ctx context.Context) {
@@ -145,7 +145,7 @@ func WithdrawFunds(amount string) error {
 	kp := keypair.MustParseFull(EscrowSecret)
 
 	// 4. Sign the Transaction with the Escrow Secret Key
-	txe, err := tx.Sign(network.TestNetworkPassphrase, kp)
+	txe, err := tx.Sign(network.PublicNetworkPassphrase, kp)
 	if err != nil {
 		return fmt.Errorf("failed to sign transaction: %w", err)
 	}

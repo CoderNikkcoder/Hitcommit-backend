@@ -335,3 +335,12 @@ type UserBalances struct {
 type CryptoBalances struct {
 	Stellar float64 `json:"stellar"`
 }
+
+type PullRequest struct {
+	GithubPRID     int64
+	GithubPRNumber int
+	InstallationID sql.NullInt64
+	ContributorID  sql.NullInt64
+	RepoName       string
+	Title          string
+}

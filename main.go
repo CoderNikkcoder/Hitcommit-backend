@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rsa"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"gapp/api"
@@ -13,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +27,12 @@ import (
 )
 
 func init() {
-	// Derive the public key from the secret key once at startup
-	kp, err := keypair.Parse(stellar.EscrowSecret)
+	if err := godotenv.Load(); err != nil {
+		log.Fatal("Error loading .env file")
+	}
+
+	fmt.Println(os.Getenv("ESCROW_SECRET"))
+	kp, err := keypair.Parse(os.Getenv("ESCROW_SECRET"))
 	if err != nil {
 		log.Fatal("Failed to parse escrow secret key:", err)
 	}
@@ -58,9 +64,6 @@ func enableCORS(next http.Handler) http.Handler {
 func main() {
 	// Load .env
 
-	if err := godotenv.Load(); err != nil {
-		log.Fatal("Error loading .env file")
-	}
 	err := db.InitDB()
 	if err != nil {
 		log.Fatalf("Error while connecting to database", err)
@@ -451,7 +454,7 @@ func handleMergedPR(event *github.PullRequestEvent, privateKey *rsa.PrivateKey, 
 			})
 			log.Printf("Contribution %d recorded for user %d (pending payout)", contributionID, pr.GetID())
 
-			//
+			// TODO: upon merge in pull requests table set the pr status tu closed or paid
 			break
 		}
 	}
@@ -562,6 +565,20 @@ func handlePullRequestOpened(event *github.PullRequestEvent, privateKey *rsa.Pri
 		message += bountyMessage
 	}
 	log.Println("PR REGISTERED")
+	newPR := api.PullRequest{
+		GithubPRID:     pr.GetID(),
+		GithubPRNumber: pr.GetNumber(),
+		InstallationID: sql.NullInt64{Int64: int64(installationID), Valid: true},
+		ContributorID:  sql.NullInt64{Valid: false}, // fill if you have contributor mapping
+		RepoName:       repo.GetFullName(),
+		Title:          pr.GetTitle(),
+	}
+
+	if err := api.InsertPullRequest(ctx, newPR); err != nil {
+		log.Printf("Error inserting PR into DB: %v", err)
+	} else {
+		log.Printf("Inserted PR #%d into DB", pr.GetNumber())
+	}
 
 	// checkRun, _, err := gh.Checks.CreateCheckRun(ctx, repo.GetOwner().GetLogin(), repo.GetName(), github.CreateCheckRunOptions{
 	// 	Name:    "PR Quality Review",

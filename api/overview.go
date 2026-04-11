@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -458,4 +459,197 @@ func GetUserBalances(userID int64) (UserBalances, error) {
 	}
 
 	return b, nil
+}
+
+// InsertPullRequest inserts a new PR into the database.
+func InsertPullRequest(ctx context.Context, pr PullRequest) error {
+	query := `
+		INSERT INTO pull_requests (
+			github_pr_id,
+			github_pr_number,
+			installation_id,
+			contributor_id,
+			repo_name,
+			title,
+			created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`
+
+	_, err := db.DB.ExecContext(ctx, query,
+		pr.GithubPRID,
+		pr.GithubPRNumber,
+		pr.InstallationID,
+		pr.ContributorID,
+		pr.RepoName,
+		pr.Title,
+		time.Now(), // created_at
+	)
+
+	if err != nil {
+		return fmt.Errorf("failed to insert pull request: %w", err)
+	}
+
+	return nil
+}
+
+type ContributorDashboardResponse struct {
+	PullRequestsCreated int                     `json:"pull_requests_created"`
+	UnresolvedBounties  int                     `json:"unresolved_bounties"`
+	TotalEarnings       float64                 `json:"total_earnings"`
+	RecentContributions []RecentContributionDTO `json:"recent_contributions"`
+	UnresolvedList      []UnresolvedBountyDTO   `json:"unresolved_list"`
+}
+
+type RecentContributionDTO struct {
+	ID      int     `json:"id"`
+	Title   string  `json:"title"`
+	Repo    string  `json:"repo"`
+	Bounty  float64 `json:"bounty"`
+	Status  string  `json:"status"`
+	TimeAgo string  `json:"time"`
+}
+
+type UnresolvedBountyDTO struct {
+	ID       int     `json:"id"`
+	Title    string  `json:"title"`
+	Repo     string  `json:"repo"`
+	Bounty   float64 `json:"bounty"`
+	Deadline string  `json:"deadline"`
+}
+
+func GetContributorDashboard(w http.ResponseWriter, r *http.Request) {
+	ctx := context.Background()
+
+	// Example: Extract contributor ID from auth middleware
+	contributorID := r.Context().Value("user_id").(int)
+	// TODO: Extract contributorId from the github id
+
+	resp := ContributorDashboardResponse{}
+
+	// 1. Pull requests created
+	err := db.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pull_requests WHERE contributor_id = $1`,
+		contributorID,
+	).Scan(&resp.PullRequestsCreated)
+	if err != nil {
+		http.Error(w, "failed pulling PR stats", 500)
+		return
+	}
+
+	// 2. Unresolved bounties
+	err = db.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM bounties WHERE claimed_by = $1 AND status != 'paid'`,
+		contributorID,
+	).Scan(&resp.UnresolvedBounties)
+	if err != nil {
+		http.Error(w, "failed pulling unresolved bounty stats", 500)
+		return
+	}
+
+	// 3. Total earnings (sum of transactions marked completed + payee_id = contributor)
+	err = db.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(amount), 0)
+         FROM transactions
+         WHERE status = 'completed' AND payee_id = $1`,
+		contributorID,
+	).Scan(&resp.TotalEarnings)
+	if err != nil {
+		http.Error(w, "failed pulling earnings", 500)
+		return
+	}
+
+	// 4. Recent contributions
+	rows, err := db.DB.QueryContext(ctx,
+		`SELECT id, description, reference_url, amount, status, created_at
+         FROM contributions
+         WHERE contributor_id = $1
+         ORDER BY created_at DESC
+         LIMIT 5`,
+		contributorID,
+	)
+	if err != nil {
+		http.Error(w, "failed pulling recent contributions", 500)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			id        int
+			title     string
+			repo      string
+			amount    float64
+			status    string
+			createdAt time.Time
+		)
+
+		if err := rows.Scan(&id, &title, &repo, &amount, &status, &createdAt); err != nil {
+			continue
+		}
+
+		resp.RecentContributions = append(resp.RecentContributions, RecentContributionDTO{
+			ID:      id,
+			Title:   title,
+			Repo:    repo,
+			Bounty:  amount,
+			Status:  status,
+			TimeAgo: timeAgo(createdAt),
+		})
+	}
+
+	// 5. Unresolved Bounty List
+	rows2, err := db.DB.QueryContext(ctx,
+		`SELECT id, title, repo_name, bounty_amount, claimed_at
+         FROM bounties
+         WHERE claimed_by = $1 AND status != 'paid'
+         ORDER BY claimed_at DESC
+         LIMIT 10`,
+		contributorID,
+	)
+	if err != nil {
+		http.Error(w, "failed pulling unresolved list", 500)
+		return
+	}
+	defer rows2.Close()
+
+	for rows2.Next() {
+		var (
+			id        int
+			title     string
+			repo      string
+			amount    float64
+			claimedAt *time.Time
+		)
+		if err := rows2.Scan(&id, &title, &repo, &amount, &claimedAt); err != nil {
+			continue
+		}
+
+		deadline := ""
+		if claimedAt != nil {
+			deadline = claimedAt.Add(7 * 24 * time.Hour).Format("Jan 02")
+		}
+
+		resp.UnresolvedList = append(resp.UnresolvedList, UnresolvedBountyDTO{
+			ID:       id,
+			Title:    title,
+			Repo:     repo,
+			Bounty:   amount,
+			Deadline: deadline,
+		})
+	}
+
+	// Output JSON
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
+}
+
+func timeAgo(t time.Time) string {
+	d := time.Since(t)
+	if d.Hours() < 24 {
+		return "Today"
+	}
+	if d.Hours() < 48 {
+		return "1d ago"
+	}
+	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 }

@@ -622,7 +622,7 @@ func HorizonAccountProxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	horizonURL := fmt.Sprintf("https://horizon-testnet.stellar.org/accounts/%s", accountID)
+	horizonURL := fmt.Sprintf("https://horizon.stellar.org/accounts/%s", accountID)
 	resp, err := http.Get(horizonURL)
 	if err != nil {
 		http.Error(w, "failed to reach Horizon: "+err.Error(), http.StatusBadGateway)
@@ -753,6 +753,57 @@ func HandleGetTransactionsByUser(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(txns)
 }
 
+func ContributorDashboardHandler(w http.ResponseWriter, r *http.Request) {
+	// Allow only GET
+	if r.Method != http.MethodGet {
+		respondWithError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	ghUserVal := r.Context().Value(UserContextKey)
+	if ghUserVal == nil {
+		respondWithError(w, http.StatusUnauthorized, "Missing GitHub user")
+		return
+	}
+
+	ghUser, ok := ghUserVal.(*GitHubUser)
+	if !ok {
+		respondWithError(w, http.StatusUnauthorized, "Invalid GitHub user")
+		return
+	}
+	var contributorID int
+	err := db.DB.QueryRow(`
+    SELECT id FROM users WHERE github_id = $1
+`, ghUser.ID).Scan(&contributorID)
+
+	if err == sql.ErrNoRows {
+		respondWithError(w, http.StatusUnauthorized, "User not found in database")
+		return
+	}
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "DB error: "+err.Error())
+		return
+	}
+	ctx := context.WithValue(r.Context(), "user_id", contributorID)
+	r = r.WithContext(ctx)
+
+	// Ensure user_id exists (from auth middleware)
+	// userIDVal := r.Context().Value("user_id")
+	// if userIDVal == nil {
+	// 	respondWithError(w, http.StatusUnauthorized, "Unauthorized: missing user ID")
+	// 	return
+	// }
+
+	// _, ok := userIDVal.(int)
+	// if !ok {
+	// 	respondWithError(w, http.StatusUnauthorized, "Unauthorized: invalid user ID format")
+	// 	return
+	// }
+
+	// 👍 Simply call your existing logic
+	GetContributorDashboard(w, r)
+}
+
 func DeleteBountyHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		respondWithError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -841,7 +892,7 @@ func GetUserFromContext(r *http.Request) (*GitHubUser, bool) {
 func SetupRoutes() *http.ServeMux {
 	utils.SetEnvs()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/bounties/all", HandleGetAllBounties)
+	// mux.HandleFunc("/api/bounties/all", HandleGetAllBounties)
 
 	// Pull Request routes
 	mux.HandleFunc("/api/installations/", func(w http.ResponseWriter, r *http.Request) {
@@ -876,6 +927,7 @@ func SetupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/bounties/issue", AuthMiddleware(HandleCreateBounty))
 	mux.HandleFunc("/api/users/", HandleGetUserProfile)
 	mux.HandleFunc("/api/transactions/user/", HandleGetTransactionsByUser)
+	mux.HandleFunc("/api/bounties/all", HandleGetAllBounties)
 
 	mux.HandleFunc("/api/bounty/", GetIssueDetailsHandler)
 	hctx := HandlerContext{
@@ -886,6 +938,8 @@ func SetupRoutes() *http.ServeMux {
 
 	mux.HandleFunc("/api/validate-issue", ValidateIssueHandler)
 	mux.HandleFunc("/api/create/installations", hctx.CreateInstallationHandler)
+	mux.HandleFunc("/api/contributor/dashboard", AuthMiddleware(ContributorDashboardHandler))
+
 	mux.HandleFunc("/api/horizon/account/", HorizonAccountProxyHandler)
 	mux.HandleFunc("/api/dashboard", GetDashboardData)
 
